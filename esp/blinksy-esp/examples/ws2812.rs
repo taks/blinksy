@@ -44,17 +44,18 @@ fn main() -> ! {
     // layout1d!(Layout, 60 * 5);
     layout1d!(Layout, 1);
 
+    let rmt = hal::rmt::Rmt::new(p.RMT, hal::rmt::RmtConfig::default()).unwrap();
+
     let ws2812_driver = {
         let data_pin = p.GPIO48;
-        let rmt_clk_freq = hal::time::Rate::from_mhz(80);
 
-        let rmt = hal::rmt::Rmt::new(p.RMT, rmt_clk_freq).unwrap();
-        let rmt_channel = rmt.channel0;
+        let rmt_channel = p.RMT_CH0;
 
         ClocklessDriver::default().with_led::<Ws2812>().with_writer(
             ClocklessRmtBuilder::default()
                 .with_rmt_buffer_size::<{ Layout::PIXEL_COUNT * 3 * 8 + 1 }>()
                 .with_led::<Ws2812>()
+                .with_rmt(&rmt)
                 .with_channel(rmt_channel)
                 .with_pin(data_pin)
                 .build(),

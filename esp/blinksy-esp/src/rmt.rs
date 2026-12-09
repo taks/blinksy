@@ -28,13 +28,10 @@ use core::{fmt::Debug, marker::PhantomData};
 #[cfg(feature = "async")]
 use esp_hal::Async;
 use esp_hal::{
-    clock,
     gpio::{interconnect::PeripheralOutput, Level},
-    rmt::{
-        Channel, Error as RmtError, PulseCode, Tx, TxChannelConfig, TxChannelCreator,
-        CHANNEL_RAM_SIZE,
-    },
-    Blocking, DriverMode,
+    rmt::{PulseCode, Rmt, TxChannel, TxConfig, TxError, TxInstance, CHANNEL_RAM_SIZE},
+    time::Rate,
+    Blocking,
 };
 use heapless::Vec;
 
@@ -52,83 +49,129 @@ pub enum ClocklessRmtError {
     /// Raised in the event that the provided data container is not large enough
     BufferSizeExceeded,
     /// Raised if something goes wrong in the transmission
-    TransmissionError(RmtError),
+    TransmissionError(TxError),
 }
 
-pub struct ClocklessRmtBuilder<const RMT_BUFFER_SIZE: usize, Led, Chan, Pin> {
+pub struct ClocklessRmtBuilder<const RMT_BUFFER_SIZE: usize, Led, Rmt, Chan, Pin> {
     led: PhantomData<Led>,
+    rmt: Rmt,
     channel: Chan,
     pin: Pin,
 }
 
-impl Default for ClocklessRmtBuilder<CHANNEL_RAM_SIZE, (), (), ()> {
-    fn default() -> ClocklessRmtBuilder<CHANNEL_RAM_SIZE, (), (), ()> {
+impl Default for ClocklessRmtBuilder<CHANNEL_RAM_SIZE, (), (), (), ()> {
+    fn default() -> ClocklessRmtBuilder<CHANNEL_RAM_SIZE, (), (), (), ()> {
         ClocklessRmtBuilder {
             led: PhantomData,
+            rmt: (),
             channel: (),
             pin: (),
         }
     }
 }
 
-impl<Led, Chan, Pin> ClocklessRmtBuilder<CHANNEL_RAM_SIZE, Led, Chan, Pin> {
+impl<Led, Rmt, Chan, Pin> ClocklessRmtBuilder<CHANNEL_RAM_SIZE, Led, Rmt, Chan, Pin> {
     pub fn with_rmt_buffer_size<const RMT_BUFFER_SIZE: usize>(
         self,
-    ) -> ClocklessRmtBuilder<RMT_BUFFER_SIZE, Led, Chan, Pin> {
+    ) -> ClocklessRmtBuilder<RMT_BUFFER_SIZE, Led, Rmt, Chan, Pin> {
         ClocklessRmtBuilder {
             led: self.led,
+            rmt: self.rmt,
             channel: self.channel,
             pin: self.pin,
         }
     }
 }
 
-impl<const RMT_BUFFER_SIZE: usize, Chan, Pin> ClocklessRmtBuilder<RMT_BUFFER_SIZE, (), Chan, Pin> {
-    pub fn with_led<Led>(self) -> ClocklessRmtBuilder<RMT_BUFFER_SIZE, Led, Chan, Pin> {
+impl<const RMT_BUFFER_SIZE: usize, Rmt, Chan, Pin>
+    ClocklessRmtBuilder<RMT_BUFFER_SIZE, (), Rmt, Chan, Pin>
+{
+    pub fn with_led<Led>(self) -> ClocklessRmtBuilder<RMT_BUFFER_SIZE, Led, Rmt, Chan, Pin> {
         ClocklessRmtBuilder {
             led: PhantomData,
+            rmt: self.rmt,
             channel: self.channel,
             pin: self.pin,
         }
     }
 }
 
-impl<const RMT_BUFFER_SIZE: usize, Led, Pin> ClocklessRmtBuilder<RMT_BUFFER_SIZE, Led, (), Pin> {
+impl<const RMT_BUFFER_SIZE: usize, Led, Chan, Pin>
+    ClocklessRmtBuilder<RMT_BUFFER_SIZE, Led, (), Chan, Pin>
+{
+    pub fn with_rmt<Rmt>(
+        self,
+        rmt: Rmt,
+    ) -> ClocklessRmtBuilder<RMT_BUFFER_SIZE, Led, Rmt, Chan, Pin> {
+        ClocklessRmtBuilder {
+            led: self.led,
+            rmt,
+            channel: self.channel,
+            pin: self.pin,
+        }
+    }
+}
+
+impl<const RMT_BUFFER_SIZE: usize, Led, Rmt, Pin>
+    ClocklessRmtBuilder<RMT_BUFFER_SIZE, Led, Rmt, (), Pin>
+{
     pub fn with_channel<Chan>(
         self,
         channel: Chan,
-    ) -> ClocklessRmtBuilder<RMT_BUFFER_SIZE, Led, Chan, Pin> {
+    ) -> ClocklessRmtBuilder<RMT_BUFFER_SIZE, Led, Rmt, Chan, Pin> {
         ClocklessRmtBuilder {
             led: self.led,
+            rmt: self.rmt,
             channel,
             pin: self.pin,
         }
     }
 }
 
-impl<const RMT_BUFFER_SIZE: usize, Led, Chan> ClocklessRmtBuilder<RMT_BUFFER_SIZE, Led, Chan, ()> {
-    pub fn with_pin<Pin>(self, pin: Pin) -> ClocklessRmtBuilder<RMT_BUFFER_SIZE, Led, Chan, Pin> {
+impl<const RMT_BUFFER_SIZE: usize, Led, Rmt, Chan>
+    ClocklessRmtBuilder<RMT_BUFFER_SIZE, Led, Rmt, Chan, ()>
+{
+    pub fn with_pin<Pin>(
+        self,
+        pin: Pin,
+    ) -> ClocklessRmtBuilder<RMT_BUFFER_SIZE, Led, Rmt, Chan, Pin> {
         ClocklessRmtBuilder {
             led: self.led,
+            rmt: self.rmt,
             channel: self.channel,
             pin,
         }
     }
 }
 
-impl<const RMT_BUFFER_SIZE: usize, Led, Chan, Pin>
-    ClocklessRmtBuilder<RMT_BUFFER_SIZE, Led, Chan, Pin>
+impl<'ch, const RMT_BUFFER_SIZE: usize, Led, Chan, Pin>
+    ClocklessRmtBuilder<RMT_BUFFER_SIZE, Led, &'ch esp_hal::rmt::Rmt<'ch, Blocking>, Chan, Pin>
 where
     Led: ClocklessLed,
     Led::Word: Word,
 {
-    pub fn build<'ch, Dm>(self) -> ClocklessRmt<RMT_BUFFER_SIZE, Led, Channel<'ch, Dm, Tx>>
+    pub fn build(self) -> ClocklessRmt<RMT_BUFFER_SIZE, Led, TxChannel<'ch, Blocking>>
     where
-        Chan: TxChannelCreator<'ch, Dm>,
+        Chan: TxInstance + 'ch,
         Pin: PeripheralOutput<'ch>,
-        Dm: DriverMode,
     {
-        ClocklessRmt::new(self.channel, self.pin)
+        ClocklessRmt::new(self.rmt, self.channel, self.pin)
+    }
+}
+
+#[cfg(feature = "async")]
+impl<'ch, const RMT_BUFFER_SIZE: usize, Led, Chan, Pin>
+    ClocklessRmtBuilder<RMT_BUFFER_SIZE, Led, &'ch esp_hal::rmt::Rmt<'ch, Async>, Chan, Pin>
+where
+    Led: ClocklessLed,
+    Led::Word: Word,
+{
+    pub fn build(self) -> ClocklessRmt<RMT_BUFFER_SIZE, Led, TxChannel<'ch, Async>>
+    where
+        Chan: TxInstance + 'ch,
+        Pin: PeripheralOutput<'ch>,
+    {
+        ClocklessRmt::async_new(self.rmt, self.channel, self.pin)
     }
 }
 
@@ -147,7 +190,7 @@ where
     Led: ClocklessLed,
 {
     led: PhantomData<Led>,
-    channel: Option<TxChannel>,
+    channel: TxChannel,
     pulses: (PulseCode, PulseCode, PulseCode),
 }
 
@@ -156,19 +199,16 @@ where
     Led: ClocklessLed,
     Led::Word: Word,
 {
-    fn clock_divider() -> u8 {
-        1
+    fn tick_rate() -> Rate {
+        Rate::from_mhz(1)
     }
 
     fn setup_pulses() -> (PulseCode, PulseCode, PulseCode) {
-        let freq_hz = clock::ll::apb_clk_frequency() / Self::clock_divider() as u32;
-        let freq_mhz = freq_hz / 1_000_000;
-
-        let t_0h = ((Led::T_0H.to_nanos() * freq_mhz) / 1_000) as u16;
-        let t_0l = ((Led::T_0L.to_nanos() * freq_mhz) / 1_000) as u16;
-        let t_1h = ((Led::T_1H.to_nanos() * freq_mhz) / 1_000) as u16;
-        let t_1l = ((Led::T_1L.to_nanos() * freq_mhz) / 1_000) as u16;
-        let t_reset = ((Led::T_RESET.to_nanos() * freq_mhz) / 1_000) as u16;
+        let t_0h = (Led::T_0H.to_nanos() / 1_000) as u16;
+        let t_0l = (Led::T_0L.to_nanos() / 1_000) as u16;
+        let t_1h = (Led::T_1H.to_nanos() / 1_000) as u16;
+        let t_1l = (Led::T_1L.to_nanos() / 1_000) as u16;
+        let t_reset = (Led::T_RESET.to_nanos() / 1_000) as u16;
 
         (
             PulseCode::new(Level::High, t_0h, Level::Low, t_0l),
@@ -191,12 +231,11 @@ where
     }
 }
 
-impl<'ch, const RMT_BUFFER_SIZE: usize, Led, Dm>
-    ClocklessRmt<RMT_BUFFER_SIZE, Led, Channel<'ch, Dm, Tx>>
+impl<'ch, const RMT_BUFFER_SIZE: usize, Led>
+    ClocklessRmt<RMT_BUFFER_SIZE, Led, TxChannel<'ch, Blocking>>
 where
     Led: ClocklessLed,
     Led::Word: Word,
-    Dm: DriverMode,
 {
     /// Create a new adapter object that drives the pin using the RMT channel.
     ///
@@ -208,28 +247,63 @@ where
     /// # Returns
     ///
     /// A configured ClocklessRmt instance
-    pub fn new<C, O>(channel: C, pin: O) -> Self
+    pub fn new<C, O>(rmt: &'ch Rmt<'ch>, channel: C, pin: O) -> Self
     where
-        C: TxChannelCreator<'ch, Dm>,
+        C: TxInstance + 'ch,
         O: PeripheralOutput<'ch>,
     {
-        let config = TxChannelConfig::default()
-            .with_clk_divider(Self::clock_divider())
-            .with_idle_output_level(Level::Low)
-            .with_idle_output(true);
-        let channel = channel.configure_tx(&config).unwrap().with_pin(pin);
+        let config = TxConfig::default()
+            .with_tick_rate(Self::tick_rate())
+            .with_idle_level(Level::Low);
+        let channel = rmt.tx_channel(channel, config).unwrap().with_pin(pin);
         let pulses = Self::setup_pulses();
 
         Self {
             led: PhantomData,
-            channel: Some(channel),
+            channel,
+            pulses,
+        }
+    }
+}
+
+#[cfg(feature = "async")]
+impl<'ch, const RMT_BUFFER_SIZE: usize, Led>
+    ClocklessRmt<RMT_BUFFER_SIZE, Led, TxChannel<'ch, Async>>
+where
+    Led: ClocklessLed,
+    Led::Word: Word,
+{
+    /// Create a new adapter object that drives the pin using the RMT channel.
+    ///
+    /// # Arguments
+    ///
+    /// - `channel` - RMT transmit channel creator
+    /// - `pin` - GPIO pin connected to the LED data line
+    ///
+    /// # Returns
+    ///
+    /// A configured ClocklessRmt instance
+    pub fn async_new<C, O>(rmt: &'ch Rmt<'ch, Async>, channel: C, pin: O) -> Self
+    where
+        C: TxInstance + 'ch,
+        O: PeripheralOutput<'ch>,
+    {
+        let config = TxConfig::default()
+            .with_tick_rate(Self::tick_rate())
+            .with_idle_level(Level::Low);
+        let channel = rmt.async_tx_channel(channel, config).unwrap().with_pin(pin);
+        let pulses = Self::setup_pulses();
+
+        Self {
+            led: PhantomData,
+            channel,
             pulses,
         }
     }
 }
 
 impl<'ch, const RMT_BUFFER_SIZE: usize, Led>
-    ClocklessRmt<RMT_BUFFER_SIZE, Led, Channel<'ch, Blocking, Tx>>
+    ClocklessRmt<RMT_BUFFER_SIZE, Led, TxChannel<'ch, Blocking>>
 where
     Led: ClocklessLed,
 {
@@ -243,23 +317,15 @@ where
     ///
     /// Result indicating success or an error
     fn transmit_blocking(&mut self, buffer: &[PulseCode]) -> Result<(), ClocklessRmtError> {
-        let channel = self.channel.take().unwrap();
-        match channel.transmit(buffer).unwrap().wait() {
-            Ok(chan) => {
-                self.channel = Some(chan);
-                Ok(())
-            }
-            Err((e, chan)) => {
-                self.channel = Some(chan);
-                Err(ClocklessRmtError::TransmissionError(e))
-            }
-        }
+        self.channel
+            .transmit(buffer)
+            .map_err(ClocklessRmtError::TransmissionError)
     }
 }
 
 #[cfg(feature = "async")]
 impl<'ch, const RMT_BUFFER_SIZE: usize, Led>
-    ClocklessRmt<RMT_BUFFER_SIZE, Led, Channel<'ch, Async, Tx>>
+    ClocklessRmt<RMT_BUFFER_SIZE, Led, TxChannel<'ch, Async>>
 where
     Led: ClocklessLed,
 {
@@ -273,16 +339,15 @@ where
     ///
     /// Result indicating success or an error
     async fn transmit_async(&mut self, buffer: &[PulseCode]) -> Result<(), ClocklessRmtError> {
-        let channel = self.channel.as_mut().unwrap();
-        channel
-            .transmit(buffer)
+        self.channel
+            .transmit_async(buffer)
             .await
             .map_err(ClocklessRmtError::TransmissionError)
     }
 }
 
 impl<'ch, const RMT_BUFFER_SIZE: usize, Led> ClocklessWriter<Led>
-    for ClocklessRmt<RMT_BUFFER_SIZE, Led, Channel<'ch, Blocking, Tx>>
+    for ClocklessRmt<RMT_BUFFER_SIZE, Led, TxChannel<'ch, Blocking>>
 where
     Led: ClocklessLed,
     Led::Word: Word,
@@ -306,7 +371,7 @@ where
 
 #[cfg(feature = "async")]
 impl<'ch, const RMT_BUFFER_SIZE: usize, Led> ClocklessWriterAsync<Led>
-    for ClocklessRmt<RMT_BUFFER_SIZE, Led, Channel<'ch, Async, Tx>>
+    for ClocklessRmt<RMT_BUFFER_SIZE, Led, TxChannel<'ch, Async>>
 where
     Led: ClocklessLed,
     Led::Word: Word,
